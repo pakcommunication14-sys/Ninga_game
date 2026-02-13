@@ -1,0 +1,618 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Ninja Shadow: Arashi Style Prototype</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            overflow: hidden;
+            background-color: #050505;
+            font-family: 'Courier New', Courier, monospace;
+            touch-action: none; /* Prevent zoom on mobile */
+        }
+        canvas {
+            display: block;
+        }
+        #ui-layer {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            color: white;
+            z-index: 10;
+            pointer-events: none;
+        }
+        .health-bar {
+            width: 200px;
+            height: 20px;
+            background: #333;
+            border: 2px solid #555;
+            margin-bottom: 10px;
+        }
+        .health-fill {
+            width: 100%;
+            height: 100%;
+            background: #c0392b;
+            transition: width 0.2s;
+        }
+        
+        /* Mobile Controls */
+        .controls {
+            position: absolute;
+            bottom: 20px;
+            width: 100%;
+            height: 150px;
+            pointer-events: none; /* Let touches pass through to buttons */
+            display: flex;
+            justify-content: space-between;
+            padding: 0 20px;
+            box-sizing: border-box;
+        }
+        
+        .btn-group {
+            display: flex;
+            gap: 15px;
+            pointer-events: auto;
+        }
+        
+        .btn {
+            width: 70px;
+            height: 70px;
+            background: rgba(255, 255, 255, 0.1);
+            border: 2px solid rgba(255, 255, 255, 0.3);
+            border-radius: 50%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            color: white;
+            font-size: 24px;
+            user-select: none;
+            backdrop-filter: blur(2px);
+        }
+        
+        .btn:active {
+            background: rgba(255, 255, 255, 0.3);
+            transform: scale(0.95);
+        }
+
+        #game-over {
+            position: absolute;
+            top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(0,0,0,0.8);
+            display: none;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            color: white;
+            z-index: 20;
+        }
+        button.restart {
+            padding: 15px 30px;
+            font-size: 20px;
+            background: #c0392b;
+            color: white;
+            border: none;
+            cursor: pointer;
+            margin-top: 20px;
+            font-family: inherit;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="ui-layer">
+        <div class="health-bar"><div class="health-fill" id="hp-fill"></div></div>
+        <div id="score">SCORE: 0</div>
+    </div>
+
+    <div id="game-over">
+        <h1 id="go-title">GAME OVER</h1>
+        <button class="restart" onclick="resetGame()">Try Again</button>
+    </div>
+
+    <canvas id="gameCanvas"></canvas>
+
+    <div class="controls">
+        <div class="btn-group">
+            <div class="btn" id="btn-left">←</div>
+            <div class="btn" id="btn-right">→</div>
+        </div>
+        <div class="btn-group">
+            <div class="btn" id="btn-attack" style="border-color: #c0392b;">⚔️</div>
+            <div class="btn" id="btn-jump">↑</div>
+        </div>
+    </div>
+
+<script>
+/** * GAME ENGINE & LOGIC 
+ * Style: Ninja Arashi (Silhouette, Atmospheric, Physics)
+ */
+
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+
+// Game State
+let gameState = "playing"; // playing, gameover
+let score = 0;
+let cameraX = 0;
+
+// Input State
+const keys = {
+    right: false,
+    left: false,
+    up: false,
+    attack: false
+};
+
+// Physics Constants
+const GRAVITY = 0.6;
+const FRICTION = 0.8;
+const MOVE_SPEED = 6;
+const JUMP_FORCE = 13;
+
+// Assets (Procedural Drawing)
+const particles = [];
+
+// --- RESIZE HANDLER ---
+function resize() {
+    canvas.width = window.innerWidth;
+    canvas.height = window.innerHeight;
+}
+window.addEventListener('resize', resize);
+resize();
+
+// --- CLASS: PLAYER ---
+class Player {
+    constructor() {
+        this.w = 40;
+        this.h = 40;
+        this.x = 100;
+        this.y = 100;
+        this.vx = 0;
+        this.vy = 0;
+        this.color = "#000";
+        this.grounded = false;
+        this.jumpCount = 0; // Double jump
+        this.attacking = false;
+        this.attackTimer = 0;
+        this.hp = 100;
+        this.maxHp = 100;
+        this.dead = false;
+        this.facingRight = true;
+    }
+
+    update() {
+        if (this.dead) return;
+
+        // Movement
+        if (keys.right) {
+            this.vx += 1;
+            this.facingRight = true;
+        }
+        if (keys.left) {
+            this.vx -= 1;
+            this.facingRight = false;
+        }
+
+        // Friction & Limits
+        this.vx *= FRICTION;
+        this.x += this.vx;
+
+        // Gravity
+        this.vy += GRAVITY;
+        this.y += this.vy;
+
+        // Floor Collision (Simple)
+        // We will check platform collisions in the main loop
+        
+        // Attack Logic
+        if (this.attacking) {
+            this.attackTimer--;
+            if (this.attackTimer <= 0) this.attacking = false;
+        }
+
+        // Scarf/Trail Effect
+        if (Math.abs(this.vx) > 1 || this.vy !== 0) {
+            particles.push(new Particle(this.x + this.w/2, this.y + 10, 'scarf'));
+        }
+    }
+
+    jump() {
+        if (this.grounded) {
+            this.vy = -JUMP_FORCE;
+            this.grounded = false;
+            this.jumpCount = 1;
+            createDust(this.x + this.w/2, this.y + this.h);
+        } else if (this.jumpCount < 2) {
+            // Double Jump
+            this.vy = -JUMP_FORCE * 0.9;
+            this.jumpCount++;
+            createDust(this.x + this.w/2, this.y + this.h);
+        }
+    }
+
+    attack() {
+        if (!this.attacking) {
+            this.attacking = true;
+            this.attackTimer = 15; // Frames
+            // Dash forward slightly
+            this.vx = this.facingRight ? 12 : -12;
+            this.vy = -2;
+        }
+    }
+
+    takeDamage(amount) {
+        if (this.dead) return;
+        this.hp -= amount;
+        updateUI();
+        // Knockback
+        this.vy = -5;
+        this.vx = this.facingRight ? -10 : 10;
+        
+        if (this.hp <= 0) {
+            this.hp = 0;
+            this.dead = true;
+            gameOver();
+        }
+    }
+
+    draw() {
+        if (this.dead) return;
+
+        // Draw Ninja Body (Silhouette)
+        ctx.fillStyle = "black";
+        ctx.fillRect(this.x - cameraX, this.y, this.w, this.h);
+
+        // Eyes (Glowing)
+        ctx.fillStyle = "white";
+        let eyeX = this.facingRight ? this.x + 28 - cameraX : this.x + 4 - cameraX;
+        ctx.fillRect(eyeX, this.y + 10, 8, 4);
+
+        // Headband (Red)
+        ctx.fillStyle = "#c0392b";
+        ctx.fillRect(this.x - cameraX, this.y + 8, this.w, 4);
+
+        // Attack Swing visual
+        if (this.attacking) {
+            ctx.strokeStyle = "rgba(255, 255, 255, 0.8)";
+            ctx.lineWidth = 3;
+            ctx.beginPath();
+            let arcStart = this.facingRight ? -0.5 : 3.5;
+            ctx.arc(this.x + (this.w/2) - cameraX, this.y + (this.h/2), 45, arcStart, arcStart + 1.5);
+            ctx.stroke();
+        }
+    }
+}
+
+// --- CLASS: WORLD OBJECTS ---
+class Platform {
+    constructor(x, y, w, h) {
+        this.x = x; this.y = y; this.w = w; this.h = h;
+    }
+    draw() {
+        ctx.fillStyle = "black";
+        ctx.fillRect(this.x - cameraX, this.y, this.w, this.h);
+        // Grass top
+        ctx.fillStyle = "#0f1a20"; // Slightly lighter
+        ctx.fillRect(this.x - cameraX, this.y, this.w, 5);
+    }
+}
+
+class Spike {
+    constructor(x, y) {
+        this.x = x; this.y = y; this.w = 40; this.h = 40;
+    }
+    draw() {
+        ctx.fillStyle = "#111";
+        ctx.beginPath();
+        ctx.moveTo(this.x - cameraX, this.y + this.h);
+        ctx.lineTo(this.x + (this.w/2) - cameraX, this.y);
+        ctx.lineTo(this.x + this.w - cameraX, this.y + this.h);
+        ctx.fill();
+    }
+}
+
+class Enemy {
+    constructor(x, y, range) {
+        this.startX = x;
+        this.x = x;
+        this.y = y;
+        this.w = 40;
+        this.h = 40;
+        this.vx = 2;
+        this.range = range;
+        this.dead = false;
+    }
+    update() {
+        if (this.dead) return;
+        this.x += this.vx;
+        if (this.x > this.startX + this.range || this.x < this.startX) {
+            this.vx *= -1;
+        }
+    }
+    draw() {
+        if (this.dead) return;
+        ctx.fillStyle = "black";
+        ctx.fillRect(this.x - cameraX, this.y, this.w, this.h);
+        // Red Evil Eyes
+        ctx.fillStyle = "red";
+        let eyeOffset = this.vx > 0 ? 25 : 5;
+        ctx.fillRect(this.x + eyeOffset - cameraX, this.y + 10, 10, 4);
+        // Weapon
+        ctx.fillStyle = "#555";
+        ctx.fillRect(this.x + (this.vx>0?30:-10) - cameraX, this.y + 25, 20, 5);
+    }
+}
+
+// --- PARTICLES (Atmosphere) ---
+class Particle {
+    constructor(x, y, type) {
+        this.x = x;
+        this.y = y;
+        this.type = type;
+        this.life = 1.0;
+        
+        if (type === 'scarf') {
+            this.vx = (Math.random() - 0.5) * 2;
+            this.vy = (Math.random() - 0.5) * 2;
+            this.size = Math.random() * 5 + 2;
+        } else if (type === 'dust') {
+            this.vx = (Math.random() - 0.5) * 4;
+            this.vy = -Math.random() * 2;
+            this.size = Math.random() * 8;
+        }
+    }
+    update() {
+        this.x += this.vx;
+        this.y += this.vy;
+        this.life -= 0.03;
+    }
+    draw() {
+        ctx.globalAlpha = this.life;
+        if (this.type === 'scarf') {
+            ctx.fillStyle = "#c0392b";
+            ctx.fillRect(this.x - cameraX, this.y, this.size, this.size);
+        } else {
+            ctx.fillStyle = "#888";
+            ctx.beginPath();
+            ctx.arc(this.x - cameraX, this.y, this.size, 0, Math.PI*2);
+            ctx.fill();
+        }
+        ctx.globalAlpha = 1.0;
+    }
+}
+
+function createDust(x, y) {
+    for(let i=0; i<5; i++) particles.push(new Particle(x, y, 'dust'));
+}
+
+// --- LEVEL GENERATION ---
+let player;
+let platforms = [];
+let spikes = [];
+let enemies = [];
+const floorY = window.innerHeight - 50; // Dynamic floor
+
+function initGame() {
+    player = new Player();
+    platforms = [];
+    spikes = [];
+    enemies = [];
+    particles.length = 0;
+    score = 0;
+    gameState = "playing";
+    document.getElementById('game-over').style.display = 'none';
+    updateUI();
+
+    // Scene 1: Forest Floor
+    platforms.push(new Platform(-100, 500, 1000, 200)); 
+    
+    // Scene 1: Tree Branches & Traps
+    platforms.push(new Platform(500, 350, 200, 20)); // Branch 1
+    spikes.push(new Spike(600, 500)); // Spike under branch
+    
+    platforms.push(new Platform(900, 250, 150, 20)); // Branch 2
+    enemies.push(new Enemy(700, 460, 200)); // Patrol Ground
+
+    // Scene 2: Cave Entrance (Walls and Ceiling)
+    platforms.push(new Platform(1200, 400, 300, 200));
+    spikes.push(new Spike(1300, 400)); 
+
+    // Scene 4: Bridge/Gaps
+    platforms.push(new Platform(1600, 500, 100, 20)); // Small jump
+    platforms.push(new Platform(1800, 450, 100, 20)); 
+    
+    // Boss Area (Mockup)
+    platforms.push(new Platform(2100, 500, 800, 200));
+    enemies.push(new Enemy(2400, 460, 300)); // "Boss" (Just a big patrol for now)
+    
+    // Walls to keep player in
+    platforms.push(new Platform(-50, -1000, 50, 2000));
+}
+
+// --- MAIN LOOP ---
+function loop() {
+    // Background (Foggy Night)
+    let bgGradient = ctx.createLinearGradient(0, 0, 0, canvas.height);
+    bgGradient.addColorStop(0, "#0b1013"); // Night Sky
+    bgGradient.addColorStop(1, "#203038"); // Foggy bottom
+    ctx.fillStyle = bgGradient;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    // Moon
+    ctx.fillStyle = "rgba(255, 255, 230, 0.1)";
+    ctx.beginPath();
+    ctx.arc(canvas.width - 150, 100, 60, 0, Math.PI*2);
+    ctx.fill();
+    ctx.fillStyle = "rgba(255, 255, 230, 0.8)";
+    ctx.beginPath();
+    ctx.arc(canvas.width - 150, 100, 40, 0, Math.PI*2);
+    ctx.fill();
+
+    // Background Trees (Parallax)
+    ctx.fillStyle = "#121d24";
+    for(let i=0; i<10; i++) {
+        let xPos = (i * 400) - (cameraX * 0.5);
+        ctx.beginPath();
+        ctx.moveTo(xPos, canvas.height);
+        ctx.lineTo(xPos + 50, canvas.height - 300);
+        ctx.lineTo(xPos + 100, canvas.height);
+        ctx.fill();
+    }
+
+    if (gameState === "playing") {
+        // Player Logic
+        player.update();
+        
+        // Camera Follow
+        let targetCamX = player.x - 200;
+        cameraX += (targetCamX - cameraX) * 0.1; // Smooth cam
+        if (cameraX < 0) cameraX = 0;
+
+        // Platform Collision
+        player.grounded = false;
+        platforms.forEach(p => {
+            // Check bounding box
+            if (player.x < p.x + p.w && player.x + player.w > p.x &&
+                player.y < p.y + p.h && player.y + player.h > p.y) {
+                
+                // Landing on top
+                if (player.vy > 0 && player.y + player.h - player.vy <= p.y) {
+                    player.grounded = true;
+                    player.vy = 0;
+                    player.y = p.y - player.h;
+                    player.jumpCount = 0;
+                }
+                // Hitting head
+                else if (player.vy < 0 && player.y - player.vy >= p.y + p.h) {
+                    player.vy = 0;
+                    player.y = p.y + p.h;
+                }
+                // Horizontal collision
+                else if (player.vx > 0) {
+                    player.x = p.x - player.w;
+                    player.vx = 0;
+                }
+                else if (player.vx < 0) {
+                    player.x = p.x + p.w;
+                    player.vx = 0;
+                }
+            }
+            p.draw();
+        });
+
+        // Spike Collision
+        spikes.forEach(s => {
+            s.draw();
+            if (checkRectCollide(player, s)) {
+                player.takeDamage(100); // Instant kill on spikes
+            }
+        });
+
+        // Enemy Logic
+        enemies.forEach(e => {
+            e.update();
+            e.draw();
+            
+            // Interaction
+            if (!e.dead && checkRectCollide(player, e)) {
+                if (player.attacking) {
+                    // Kill Enemy
+                    e.dead = true;
+                    score += 100;
+                    document.getElementById('score').innerText = "SCORE: " + score;
+                    createDust(e.x, e.y);
+                    player.vy = -5; // Bounce
+                } else {
+                    // Hurt Player
+                    player.takeDamage(34);
+                }
+            }
+        });
+
+        // Particles
+        for (let i = particles.length - 1; i >= 0; i--) {
+            particles[i].update();
+            particles[i].draw();
+            if (particles[i].life <= 0) particles.splice(i, 1);
+        }
+
+        player.draw();
+
+        // Fall out of world
+        if (player.y > canvas.height) player.takeDamage(100);
+    } 
+    
+    requestAnimationFrame(loop);
+}
+
+function checkRectCollide(r1, r2) {
+    return (r1.x < r2.x + r2.w &&
+            r1.x + r1.w > r2.x &&
+            r1.y < r2.y + r2.h &&
+            r1.y + r1.h > r2.y);
+}
+
+function updateUI() {
+    let fill = document.getElementById('hp-fill');
+    let pct = (player.hp / player.maxHp) * 100;
+    fill.style.width = pct + "%";
+}
+
+function gameOver() {
+    gameState = "gameover";
+    document.getElementById('game-over').style.display = 'flex';
+}
+
+function resetGame() {
+    initGame();
+}
+
+// --- INPUT HANDLING ---
+
+// Keyboard
+window.addEventListener('keydown', e => {
+    if (e.key === "ArrowRight" || e.key === "d") keys.right = true;
+    if (e.key === "ArrowLeft" || e.key === "a") keys.left = true;
+    if (e.key === "ArrowUp" || e.key === "w" || e.key === " ") {
+        keys.up = true;
+        player.jump();
+    }
+    if (e.key === "z" || e.key === "k") {
+        keys.attack = true;
+        player.attack();
+    }
+});
+
+window.addEventListener('keyup', e => {
+    if (e.key === "ArrowRight" || e.key === "d") keys.right = false;
+    if (e.key === "ArrowLeft" || e.key === "a") keys.left = false;
+    if (e.key === "ArrowUp" || e.key === "w" || e.key === " ") keys.up = false;
+    if (e.key === "z" || e.key === "k") keys.attack = false;
+});
+
+// Touch (Mobile)
+const btnLeft = document.getElementById('btn-left');
+const btnRight = document.getElementById('btn-right');
+const btnJump = document.getElementById('btn-jump');
+const btnAttack = document.getElementById('btn-attack');
+
+const addTouch = (elem, key, action) => {
+    elem.addEventListener('touchstart', (e) => { e.preventDefault(); keys[key] = true; if(action) action(); });
+    elem.addEventListener('touchend', (e) => { e.preventDefault(); keys[key] = false; });
+};
+
+addTouch(btnLeft, 'left');
+addTouch(btnRight, 'right');
+addTouch(btnJump, 'up', () => player.jump());
+addTouch(btnAttack, 'attack', () => player.attack());
+
+// Start
+initGame();
+loop();
+
+</script>
+</body>
+  </html>
